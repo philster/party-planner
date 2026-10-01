@@ -1,5 +1,6 @@
 """HTTP fetching for the extractors: plain curl by default, curl_cffi when a
-site fingerprints the TLS handshake (e.g. Splashthat behind DataDome).
+site fingerprints the TLS handshake (e.g. Splashthat behind DataDome) or when
+plain curl is answered with a block status (see BLOCK_STATUSES).
 
   from httpfetch import fetch, FetchError
 
@@ -23,12 +24,21 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 MAX_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5
 
+BLOCK_STATUSES = frozenset({403, 429, 503})
+IMPERSONATE_TARGET = "chrome"
+
 _STATUS_RE = re.compile(r"^HTTP/[\d.]+\s+(\d{3})", re.M)
 _LOCATION_RE = re.compile(r"^Location:[ \t]*(\S+)", re.I | re.M)
 
 
 class FetchError(RuntimeError):
     pass
+
+
+class FetchBlocked(FetchError):
+    """The site answered with a block status (403/429/503), typically a bot
+    check rather than a missing page. Callers can hand the URL to a fetcher
+    with a different network path instead of reporting a parse failure."""
 
 
 class FetchRefused(FetchError):
@@ -39,16 +49,34 @@ class FetchRefused(FetchError):
     back exactly the local file or internal address the guard just refused."""
 
 
-def _redirect_target(headers):
-    """The Location of the final header block, when it is a redirect."""
+def _final_header_block(headers):
     blocks = [b for b in re.split(r"\r?\n\r?\n", headers or "")
               if b.strip().upper().startswith("HTTP/")]
-    last = blocks[-1] if blocks else (headers or "")
-    status = _STATUS_RE.search(last)
-    location = _LOCATION_RE.search(last)
-    if status and 300 <= int(status.group(1)) < 400 and location:
+    return blocks[-1] if blocks else (headers or "")
+
+
+def _status_code(headers):
+    """The status of the final header block, or None when unparseable."""
+    match = _STATUS_RE.search(_final_header_block(headers))
+    return int(match.group(1)) if match else None
+
+
+def _redirect_target(headers):
+    """The Location of the final header block, when it is a redirect."""
+    status = _status_code(headers)
+    location = _LOCATION_RE.search(_final_header_block(headers))
+    if status and 300 <= status < 400 and location:
         return location.group(1)
     return None
+
+
+def _raise_for_status(status):
+    """Block statuses raise FetchBlocked; any other non-2xx raises FetchError."""
+    if status is None or 200 <= status < 300:
+        return
+    if status in BLOCK_STATUSES:
+        raise FetchBlocked("HTTP %d (blocked)" % status)
+    raise FetchError("HTTP %d" % status)
 
 
 def _curl(url, host, port, addr, timeout):
@@ -76,6 +104,7 @@ def _curl(url, host, port, addr, timeout):
     target = _redirect_target(headers)
     if target:
         return None, target
+    _raise_for_status(_status_code(headers))
     if not proc.stdout.strip():
         raise FetchError("empty response")
     return proc.stdout, None
@@ -84,7 +113,8 @@ def _curl(url, host, port, addr, timeout):
 def _cffi(url, impersonate, timeout):
     """One hop through curl_cffi. No address pinning is available here, so the
     per-hop urlguard check is the only protection — acceptable because this
-    path is opt-in and only used for Splashthat."""
+    path is only taken for Splashthat and for hosts that already answered plain
+    curl with a block status."""
     try:
         from curl_cffi import requests as creq
     except ImportError:
@@ -99,9 +129,10 @@ def _cffi(url, impersonate, timeout):
         target = resp.headers.get("location")
         if target:
             return None, target
-    if resp.status_code != 200:
-        hint = " (blocked — try a newer impersonate target)" if resp.status_code == 403 else ""
-        raise FetchError("HTTP %s%s" % (resp.status_code, hint))
+    try:
+        _raise_for_status(resp.status_code)
+    except FetchBlocked as err:
+        raise FetchBlocked("%s — try a newer impersonate target" % err)
     if len(resp.content or b"") > MAX_BYTES:
         raise FetchError("response exceeds %d bytes" % MAX_BYTES)
     return resp.text, None
@@ -110,6 +141,8 @@ def _cffi(url, impersonate, timeout):
 def fetch(url, impersonate=None, timeout=30):
     """Return the page text. With `impersonate` set (e.g. "chrome"), use
     curl_cffi to pass a passive browser-fingerprint check; otherwise plain curl.
+    A hop that plain curl gets a block status for is retried once with
+    curl_cffi impersonating a browser, and later hops keep that fetcher.
     Every hop is validated before it is requested."""
     seen = []
     for _ in range(MAX_REDIRECTS + 1):
@@ -122,7 +155,15 @@ def fetch(url, impersonate=None, timeout=30):
         if impersonate:
             body, target = _cffi(url, impersonate, timeout)
         else:
-            body, target = _curl(url, host, port, addrs[0], timeout)
+            try:
+                body, target = _curl(url, host, port, addrs[0], timeout)
+            except FetchBlocked as blocked:
+                impersonate = IMPERSONATE_TARGET
+                try:
+                    body, target = _cffi(url, impersonate, timeout)
+                except FetchError as err:
+                    raise FetchBlocked("%s; retry as %s failed: %s"
+                                       % (blocked, impersonate, err))
         if target is None:
             return body
 

@@ -106,7 +106,8 @@ takes them; do not guess or hand-roll a different default:
 `create_event` exit codes are 0 = created, 3 = already exists (nothing
 written), and 2 = error.
 `fetch_event` exits 0 when extraction succeeds, 2 for a known-platform or usage
-error, and 4 when the page is unsupported and needs web-tool fallback. Only 4 is
+error, and 4 when the page is unsupported or blocks automated fetches (after a
+browser-impersonated retry) and needs web-tool fallback. Only 4 is
 a fallback: when exit 2 reports that the URL is refused by policy (a local file
 or a non-public address), do not retrieve it with any other tool — say so to the
 user instead.

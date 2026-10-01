@@ -20,7 +20,7 @@ numbering (so a URL dropped by check_dup leaves a gap instead of shifting the
 rest); bare positional URLs are numbered 1, 2, 3... Stdout is a JSON report,
 one entry per URL, whose `status` is:
   ok           ev_N.json written
-  unsupported  use the agent's web retrieval tool on that URL (like exit 4)
+  unsupported  unsupported or blocked: use the agent's web retrieval tool on that URL (like exit 4)
   refused      the URL is not fetchable by policy -- do NOT retrieve it
   error        a known platform failed to parse
 Batch output is JSON only: the page text lives in files, never in a stdout
@@ -30,7 +30,7 @@ Exit codes:
   0  event extracted (batch: every URL ok)
   2  usage error, or a known platform failed to parse
      (batch: at least one URL refused or errored)
-  4  unsupported page -> use the agent's web retrieval tool
+  4  unsupported or blocked page -> use the agent's web retrieval tool
      (batch: at least one URL unsupported, none refused or errored)
 """
 import argparse
@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from clean_url import clean_url                     # noqa: E402
 from extractors import extractor_for_host, extract_generic  # noqa: E402
-from httpfetch import FetchError, FetchRefused      # noqa: E402
+from httpfetch import FetchBlocked, FetchError, FetchRefused  # noqa: E402
 from untrusted import BANNER, UNTRUSTED_FIELDS, sanitize  # noqa: E402
 
 OK, ERROR, FALLBACK = 0, 2, 4
@@ -64,7 +64,9 @@ def extract(raw_url, default_tz):
 
     Raises FetchRefused for a URL policy forbids, FetchError when a known
     platform fails, and Unsupported when neither a platform extractor nor the
-    generic reader can use the page."""
+    generic reader can use the page. A page that blocks both plain curl and the
+    impersonated retry is Unsupported too: the agent's web tool takes a
+    different network path."""
     url = clean_url(raw_url.strip())
     host = (urlsplit(url).hostname or "").lower()
 
@@ -75,6 +77,8 @@ def extract(raw_url, default_tz):
             return sanitize(fn(url))
         except FetchRefused:
             raise
+        except FetchBlocked as err:
+            raise Unsupported("%s page is blocking automated fetches: %s" % (name, err))
         except FetchError as err:
             raise FetchError("%s extraction failed: %s" % (name, err))
 
