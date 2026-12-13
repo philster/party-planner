@@ -107,15 +107,26 @@ argparse error (exit 2) and empty output.
 
 | Tool | In → Out | Role |
 |------|----------|------|
-| `bin/check_dup <URL>...` | URL(s) → dup report JSON (2+ URLs: `results` array) | Clean URL, query calendar; exit 0 = new, 2 = error, 3 = dup |
-| `bin/fetch_event <URL> --json --default-tz …` | URL → normalized event JSON; or `--out-dir D --item N URL`... → `D/ev_N.json` + status report | **[REQUIRES `--default-tz`]** Detect platform, clean URL, extract + scrub fields |
+| `bin/check_dup '<URL>'...` | URL(s) → dup report JSON (2+ URLs: `results` array) | Clean URL, query calendar; exit 0 = new, 3 = dup, anything else = error |
+| `bin/fetch_event '<URL>' --json --default-tz …` | URL → normalized event JSON; or `--out-dir D --item N URL`... → `D/ev_N.json` + status report | **[REQUIRES `--default-tz`]** Detect platform, clean URL, extract + scrub fields |
 | `bin/build_payload` | event JSON (stdin) → insert body; or `--input-dir D [--manifest F]` → `D/pay_N.json` + report; approval token(s) on stderr | **[REQUIRES `--fallback-location` + `--default-tz`]** Encodes all title/desc/location/time rules |
 | `bin/create_event` | insert body (stdin), or `--input-dir D` for every `pay_N.json` → created event JSON | The **human-gated** write; requires `--approve-token` (one per approved event); exit 0 = created, 2 = error, 3 = already exists |
 | `bin/plan_day [YYYY-MM-DD]` | date → sorted summary | Daily agenda (UTC math via zoneinfo) |
 
-For `check_dup`, `create_event` and `plan_day`, exit **1** is never a deliberate
-result — it means the process crashed. Treat it like exit 2: surface it, don't
-guess. (`build_payload` does exit 1 on a refused input, printing the reason.)
+**Continue only on the exit codes listed for each step.** Any other code means
+the step failed — stop and report it; never read the output as a result. Exit
+**1** is never a deliberate result from `check_dup`, `create_event` or
+`plan_day`: it means the process crashed or never started. (`build_payload` does
+exit 1 on a refused input, printing the reason.) Output containing `zsh:`,
+`(eval):`, `command not found` or `no matches found` comes from the shell, not
+the script — the script did not run.
+
+### Quote every URL
+
+Wrap every URL in **single quotes**: `'https://luma.com/abc?tk=x'`. Unquoted,
+zsh treats `?` as a filename pattern and aborts with `no matches found` before
+the script runs, and `&` cuts the command in two. Single quotes also protect
+`$` and `!`.
 
 ### Exit codes: never pipe a `bin/` tool
 
@@ -186,11 +197,12 @@ Use this for one URL. For two or more, use [Flow — many events](#flow--many-ev
 
 0. **Calendar.** Run [Calendar selection](#calendar-selection--ask-every-time)
    and wait for the user's answer.
-1. **Dedup first.** `<SKILL_DIR>/bin/check_dup <URL> --calendar-id <picked>;
+1. **Dedup first.** `<SKILL_DIR>/bin/check_dup '<URL>' --calendar-id <picked>;
    echo "exit=$?"` — it cleans the URL itself, so run it on the raw pasted URL
-   before spending a fetch. Exit **0** → new, continue. Exit **2** → error,
-   surface it. Exit **3** → duplicate, report it (see below) and **stop**.
-2. **Fetch.** `<SKILL_DIR>/bin/fetch_event <URL> --json --default-tz
+   before spending a fetch. **Only exit 0 means new — continue only on 0.**
+   Exit **3** → duplicate, report it (see below) and **stop**. Any other exit
+   (1, 2, 127, …) → error: report it and **stop**.
+2. **Fetch.** `<SKILL_DIR>/bin/fetch_event '<URL>' --json --default-tz
    America/Los_Angeles` → normalized JSON. On exit 4, see
    [Unsupported pages](#unsupported-pages-exit-4). Exit **2** is never a
    fallback: when it says the URL is refused by policy, do **not** retrieve it
@@ -210,7 +222,7 @@ Use this for one URL. For two or more, use [Flow — many events](#flow--many-ev
    `mktemp` — never a fixed filename, which another process can swap:
    ```bash
    D=$(mktemp -d); echo "D=$D"
-   <SKILL_DIR>/bin/fetch_event <URL> --json --default-tz America/Los_Angeles \
+   <SKILL_DIR>/bin/fetch_event '<URL>' --json --default-tz America/Los_Angeles \
      > "$D/ev.json"; echo "exit=$?"
    ```
    Read `$D/ev.json`, then in the next call (write `$D` out literally):
@@ -263,7 +275,7 @@ every output header, and every table below. Never renumber.
    number:
    ```bash
    D=$(mktemp -d); echo "D=$D"
-   <SKILL_DIR>/bin/check_dup --calendar-id <picked> "<URL1>" "<URL2>" "<URL3>"; echo "exit=$?"
+   <SKILL_DIR>/bin/check_dup --calendar-id <picked> '<URL1>' '<URL2>' '<URL3>'; echo "exit=$?"
    ```
    Read the `results` array; each entry has its number `n` and a `status`. Keep
    `new`. Drop `duplicate` (report its `matches`), `repeat` (the same event as
@@ -273,7 +285,7 @@ every output header, and every table below. Never renumber.
 2. **Fetch the kept ones** in one call, passing each number with `--item`:
    ```bash
    <SKILL_DIR>/bin/fetch_event --out-dir "<D>" --default-tz America/Los_Angeles \
-     --item 1 "<URL1>" --item 3 "<URL3>"; echo "exit=$?"
+     --item 1 '<URL1>' --item 3 '<URL3>'; echo "exit=$?"
    ```
    Read the `results` array, then each `ev_N.json` with `status: ok`. For
    `unsupported`, follow [Unsupported pages](#unsupported-pages-exit-4) and

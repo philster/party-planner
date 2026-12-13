@@ -96,8 +96,8 @@ takes them; do not guess or hand-roll a different default:
 
 | Tool | Input → output | Purpose |
 |---|---|---|
-| `bin/check_dup <URL>...` | URL(s) → duplicate report JSON (2+ URLs: `results` array) | Cleans the URL and queries the calendar |
-| `bin/fetch_event <URL> --json` | URL → normalized event JSON; or `--out-dir D --item N URL`... → `D/ev_N.json` + status report | Detects the platform, extracts and scrubs fields |
+| `bin/check_dup '<URL>'...` | URL(s) → duplicate report JSON (2+ URLs: `results` array) | Cleans the URL and queries the calendar |
+| `bin/fetch_event '<URL>' --json` | URL → normalized event JSON; or `--out-dir D --item N URL`... → `D/ev_N.json` + status report | Detects the platform, extracts and scrubs fields |
 | `bin/build_payload` | event JSON on stdin → insert body JSON; or `--input-dir D [--manifest F]` → `D/pay_N.json` + report; approval token(s) on stderr | Applies title, description, location, and time rules |
 | `bin/create_event` | insert body on stdin, or `--input-dir D` for every `pay_N.json` → created event JSON | Performs the gated calendar write; requires `--approve-token` (one per approved event) |
 | `bin/plan_day [YYYY-MM-DD]` | date → agenda | Queries and sorts the day's events |
@@ -112,8 +112,19 @@ a fallback: when exit 2 reports that the URL is refused by policy (a local file
 or a non-public address), do not retrieve it with any other tool — say so to the
 user instead.
 
-For `check_dup`, `create_event` and `plan_day`, exit 1 is never a deliberate
-result — it means the process crashed. Treat it like exit 2.
+**Continue only on the exit codes listed for each step.** Any other code means
+the step failed — stop and report it; never read the output as a result. For
+`check_dup`, `create_event` and `plan_day`, exit 1 is never a deliberate result:
+it means the process crashed or never started. Output containing `zsh:`,
+`(eval):`, `command not found` or `no matches found` comes from the shell, not
+the script — the script did not run.
+
+### Quote every URL
+
+Wrap every URL in **single quotes**: `'https://luma.com/abc?tk=x'`. Unquoted,
+zsh treats `?` as a filename pattern and aborts with `no matches found` before
+the script runs, and `&` cuts the command in two. Single quotes also protect
+`$` and `!`.
 
 ### Exit codes: never pipe a `bin/` tool
 
@@ -189,18 +200,18 @@ Use this for one URL. For two or more, use [Add many events](#add-many-events).
 1. Run `check_dup` on the raw pasted URL before fetching it:
 
    ```sh
-   <SKILL_DIR>/bin/check_dup "<URL>" --calendar-id <picked>; echo "exit=$?"
+   <SKILL_DIR>/bin/check_dup '<URL>' --calendar-id <picked>; echo "exit=$?"
    ```
 
+   - Exit 0: continue. This is the only code that means the event is new.
    - Exit 3: report the matching events and stop.
-   - Exit 0: continue.
-   - Exit 2: report the error and stop.
+   - Any other exit (1, 2, 127, …): report the error and stop.
 
 2. Fetch into a fresh temp directory and read the resulting JSON:
 
    ```sh
    D=$(mktemp -d); echo "D=$D"
-   <SKILL_DIR>/bin/fetch_event "<URL>" --json --default-tz America/Los_Angeles \
+   <SKILL_DIR>/bin/fetch_event '<URL>' --json --default-tz America/Los_Angeles \
      >"$D/ev.json"; echo "exit=$?"
    ```
 
@@ -279,7 +290,7 @@ every output header, and every table below. Never renumber.
 
    ```sh
    D=$(mktemp -d); echo "D=$D"
-   <SKILL_DIR>/bin/check_dup --calendar-id <picked> "<URL1>" "<URL2>" "<URL3>"; echo "exit=$?"
+   <SKILL_DIR>/bin/check_dup --calendar-id <picked> '<URL1>' '<URL2>' '<URL3>'; echo "exit=$?"
    ```
 
    Read the `results` array; each entry has its number `n` and a `status`. Keep
@@ -292,7 +303,7 @@ every output header, and every table below. Never renumber.
 
    ```sh
    <SKILL_DIR>/bin/fetch_event --out-dir "<D>" --default-tz America/Los_Angeles \
-     --item 1 "<URL1>" --item 3 "<URL3>"; echo "exit=$?"
+     --item 1 '<URL1>' --item 3 '<URL3>'; echo "exit=$?"
    ```
 
    Read the `results` array, then each `ev_N.json` with `status: ok`. For
